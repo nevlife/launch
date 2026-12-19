@@ -15,10 +15,8 @@
 
 """Module for Parser class and parsing methods."""
 
-from importlib import metadata
 import itertools
 import os.path
-import sys
 import traceback
 from typing import List
 from typing import Optional
@@ -39,6 +37,7 @@ from .parse_substitution import replace_escaped_characters
 from ..action import Action
 from ..invalid_launch_file_error import InvalidLaunchFileError
 from ..substitution import Substitution
+from ..utilities.entry_points_impl import select_entry_points
 from ..utilities.type_utils import NormalizedValueType
 from ..utilities.type_utils import StrSomeValueType
 from ..utilities.typing_file_path import FilePath
@@ -66,35 +65,46 @@ class Parser:
 
     extensions_loaded = False
     frontend_parsers = None
+    _pending_launch_extensions = None
 
     @classmethod
     def load_launch_extensions(cls):
         """Load launch extensions, in order to get all the exposed substitutions and actions."""
-        if cls.extensions_loaded is False:
-            entry_points = metadata.entry_points()
-            if sys.version_info >= (3, 12):
-                groups = entry_points.select(group='launch.frontend.launch_extension')
-            else:
-                groups = entry_points.get('launch.frontend.launch_extension', [])
-            for entry_point in groups:
-                try:
-                    entry_point.load()
-                except Exception:
-                    warnings.warn(f'Failed to load the launch extension: {entry_point.name}\n'
-                                  f'{traceback.format_exc()}')
+        while cls.load_next_launch_extension():
+            pass
+
+    @classmethod
+    def load_next_launch_extension(cls) -> bool:
+        """
+        Load one more launch extension.
+
+        Extensions are imported on demand, when a name is not exposed yet, because importing
+        every installed extension can cost more than parsing the launch file.
+
+        :return: False if every extension was loaded already.
+        """
+        if cls.extensions_loaded:
+            return False
+        if cls._pending_launch_extensions is None:
+            cls._pending_launch_extensions = list(
+                select_entry_points('launch.frontend.launch_extension'))
+        if not cls._pending_launch_extensions:
             cls.extensions_loaded = True
+            return False
+        entry_point = cls._pending_launch_extensions.pop(0)
+        try:
+            entry_point.load()
+        except Exception:
+            warnings.warn(f'Failed to load the launch extension: {entry_point.name}\n'
+                          f'{traceback.format_exc()}')
+        return True
 
     @classmethod
     def load_parser_implementations(cls):
         """Load all the available frontend entities."""
         if cls.frontend_parsers is None:
             parsers = {}
-            entry_points = metadata.entry_points()
-            if sys.version_info >= (3, 12):
-                groups = entry_points.select(group='launch.frontend.parser')
-            else:
-                groups = entry_points.get('launch.frontend.parser', [])
-            for entry_point in groups:
+            for entry_point in select_entry_points('launch.frontend.parser'):
                 try:
                     parsers[entry_point.name] = entry_point.load()
                 except Exception:
@@ -104,7 +114,6 @@ class Parser:
 
     def parse_action(self, entity: Entity) -> Action:
         """Parse an action, using its registered parsing method."""
-        self.load_launch_extensions()
         return instantiate_action(entity, self)
 
     def parse_substitution(self, value: Text) -> List[Substitution]:
